@@ -1,0 +1,10 @@
+site_name: Event Monitor Variant 16
+theme:
+  name: mkdocs
+
+plugins:
+  - search
+  - mkdocstrings
+
+nav:
+  - Главная: index.md
