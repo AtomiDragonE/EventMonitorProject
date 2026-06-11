@@ -34,6 +34,8 @@ def main() -> None:
     parser.add_argument("--window", type=int, default=5)
     parser.add_argument("--report", default="output/analytical_report.json")
     parser.add_argument("--plot", default="output/event_counter_history.png")
+    parser.add_argument("--plot-dir", default="output/event_type_charts")
+    parser.add_argument("--quiet-noisy-plot", default="output/quiet_noisy_ips.png")
     parser.add_argument("--state", default="output/monitor_state.json")
     parser.add_argument("--log", default="app.log")
 
@@ -55,6 +57,8 @@ def main() -> None:
     monitor.process_file(input_path)
     report = monitor.create_report(args.report)
     monitor.plot_event_counter_history(args.plot)
+    separate_charts = monitor.plot_separate_event_type_charts(args.plot_dir)
+    monitor.plot_quiet_and_noisy_ips(args.quiet_noisy_plot)
     monitor.save_state(args.state)
 
     print("Готово!!!")
@@ -66,7 +70,10 @@ def main() -> None:
         "событий/сек",
     )
     print(f"Отчёт: {args.report}")
-    print(f"График: {args.plot}")
+    print(f"Общий график: {args.plot}")
+    print(f"Отдельные графики по типам событий: {args.plot_dir}")
+    print(f"Количество отдельных графиков: {len(separate_charts)}")
+    print(f"График тихих и шумных IP: {args.quiet_noisy_plot}")
     print(f"Состояние: {args.state}")
     print(f"Лог: {args.log}")
 

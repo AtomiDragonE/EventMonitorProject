@@ -49,6 +49,7 @@ class EventMonitor:
         self.event_types_by_ip: dict[str, Counter[str]] = defaultdict(Counter)
 
         self.alerts: list[dict[str, Any]] = []
+        self.active_alert_ips: set[str] = set()
         self.counter_history: list[dict[str, Any]] = []
 
         self.processed_count = 0
@@ -106,27 +107,33 @@ class EventMonitor:
 
         events_count_for_ip = len(self.ip_deques[ip])
 
-        if events_count_for_ip > self.threshold:
-            alert = {
-                "timestamp": current_time.isoformat(timespec="milliseconds"),
-                "ip": ip,
-                "events_in_window": events_count_for_ip,
-                "window_seconds": self.window_seconds,
-                "top3_event_types": self.event_counter.most_common(3),
-            }
+        if events_count_for_ip <= self.threshold:
+            self.active_alert_ips.discard(ip)
+            return None
 
-            self.alerts.append(alert)
+        if ip in self.active_alert_ips:
+            return None
 
-            logger.info(
-                "Тревога: ip=%s, events=%s, top3=%s",
-                ip,
-                events_count_for_ip,
-                alert["top3_event_types"],
-            )
+        self.active_alert_ips.add(ip)
 
-            return alert
+        alert = {
+            "timestamp": current_time.isoformat(timespec="milliseconds"),
+            "ip": ip,
+            "events_in_window": events_count_for_ip,
+            "window_seconds": self.window_seconds,
+            "top3_event_types": self.event_counter.most_common(3),
+        }
 
-        return None
+        self.alerts.append(alert)
+
+        logger.info(
+            "Тревога: ip=%s, events=%s, top3=%s",
+            ip,
+            events_count_for_ip,
+            alert["top3_event_types"],
+        )
+
+        return alert
 
     def process_stream(self, events: Iterable[dict[str, Any]]) -> None:
         """Обработать поток событий.
@@ -316,6 +323,109 @@ class EventMonitor:
 
         logger.info("График сохранён: %s", output_path)
 
+    def plot_separate_event_type_charts(self, output_dir: str | Path) -> dict[str, str]:
+        """Построить отдельный график для каждого типа события.
+
+        Такие графики понятнее общего графика, потому что на каждом изображении
+        показана только одна линия: сколько событий конкретного типа было
+        в текущем 5-секундном окне.
+
+        Args:
+            output_dir: Папка для сохранения PNG-файлов.
+
+        Returns:
+            Словарь вида {"scan": "output/event_type_charts/event_counter_scan.png"}.
+        """
+        if not self.counter_history:
+            raise ValueError("Нет данных для построения графиков")
+
+        import matplotlib.pyplot as plt
+
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamps = [
+            self._parse_timestamp(item["timestamp"])
+            for item in self.counter_history
+        ]
+
+        event_types = sorted(
+            {
+                event_type
+                for item in self.counter_history
+                for event_type in item["counts"]
+            }
+        )
+
+        result: dict[str, str] = {}
+
+        for event_type in event_types:
+            values = [
+                item["counts"].get(event_type, 0)
+                for item in self.counter_history
+            ]
+
+            safe_event_type = "".join(
+                symbol if symbol.isalnum() or symbol in {"-", "_"} else "_"
+                for symbol in event_type
+            )
+
+            output_path = output_dir / f"event_counter_{safe_event_type}.png"
+
+            plt.figure(figsize=(12, 5))
+            plt.plot(timestamps, values, marker=".", markersize=2)
+            plt.title(f"Изменение event_counter для типа события: {event_type}")
+            plt.xlabel("Время")
+            plt.ylabel(f"Количество событий '{event_type}' в 5-секундном окне")
+            plt.grid(True, alpha=0.3)
+            plt.xticks(rotation=30)
+            plt.tight_layout()
+            plt.savefig(output_path)
+            plt.close()
+
+            result[event_type] = str(output_path)
+
+        logger.info("Отдельные графики сохранены в папку: %s", output_dir)
+
+        return result
+
+    def plot_quiet_and_noisy_ips(self, output_path: str | Path, top_n: int = 5) -> None:
+        """Построить график самых тихих и самых шумных IP.
+
+        Args:
+            output_path: Путь к PNG-файлу.
+            top_n: Количество IP в каждой группе.
+        """
+        if not self.total_by_ip:
+            raise ValueError("Нет данных для построения графика по IP")
+
+        import matplotlib.pyplot as plt
+
+        stats = self.quiet_and_noisy_ips(top_n=top_n)
+        rows = stats["quiet_ips"] + stats["noisy_ips"]
+
+        labels = [
+            f"{item['ip']} ({'тихий' if index < len(stats['quiet_ips']) else 'шумный'})"
+            for index, item in enumerate(rows)
+        ]
+
+        values = [int(item["events"]) for item in rows]
+
+        plt.figure(figsize=(12, 6))
+        plt.barh(labels, values)
+        plt.title("Самые тихие и самые шумные IP")
+        plt.xlabel("Количество событий за весь период наблюдения")
+        plt.ylabel("IP-адрес")
+        plt.tight_layout()
+
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        plt.savefig(output_path)
+        plt.close()
+
+        logger.info("График тихих и шумных IP сохранён: %s", output_path)
+
     def to_dict(self) -> dict[str, Any]:
         """Преобразовать состояние объекта в словарь."""
         return {
@@ -335,6 +445,7 @@ class EventMonitor:
                 for ip, counter in self.event_types_by_ip.items()
             },
             "alerts": self.alerts,
+            "active_alert_ips": sorted(self.active_alert_ips),
             "counter_history": self.counter_history,
             "processed_count": self.processed_count,
             "first_timestamp": (
@@ -380,6 +491,7 @@ class EventMonitor:
         )
 
         monitor.alerts = data.get("alerts", [])
+        monitor.active_alert_ips = set(data.get("active_alert_ips", []))
         monitor.counter_history = data.get("counter_history", [])
         monitor.processed_count = data.get("processed_count", 0)
 
