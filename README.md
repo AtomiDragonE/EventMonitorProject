@@ -18,3 +18,53 @@
 
 ```json
 {"timestamp": "2026-01-01T12:00:01.123", "ip": "192.168.1.1", "event_type": "scan"}
+```
+Формат JSONL выбран потому, что файл можно читать построчно через генератор, не загружая все данные в память.
+
+
+**Файл событий читается через генератор iter_events().**
+
+Это значит, что программа не загружает весь файл в память. События обрабатываются по одному:
+
+1. прочитать одну строку из файла;
+2. преобразовать её в словарь;
+3. передать событие в EventMonitor;
+4. обработать событие;
+5. перейти к следующей строке.
+
+В памяти хранятся не все исходные события, а только агрегированные структуры:
+
+- deque для текущего 5-секундного окна;
+- Counter для подсчёта типов событий;
+- статистика по IP;
+- найденные тревоги;
+- сокращённая история event_counter для графиков.
+
+## Установка
+```commandline
+python -m venv venv
+venv\Scripts\activate.bat
+pip install -r requirements.txt
+```
+
+## Запуск
+```commandline
+python -m event_monitor.main --generate --n 2000 --threshold 50 --history-step 10
+```
+
+## Запуск с подробным логированием
+```commandline
+python -m event_monitor.main --generate --n 2000 --threshold 50 --debug
+```
+
+## Результаты
+
+После запуска создаются файлы:
+
+- data/events.jsonl - исходные события;
+- output/analytical_report.json - аналитический отчёт;
+- output/event_counter_history.png - общий график изменения event_counter;
+- output/event_type_charts/ - отдельные графики по типам событий;
+- output/quiet_noisy_ips.png - график самых тихих и самых шумных IP;
+- output/monitor_state.json - сохранённое состояние объекта;
+- app.log - лог-файл.

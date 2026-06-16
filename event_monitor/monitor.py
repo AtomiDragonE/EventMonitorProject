@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import matplotlib.pyplot as plt
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ class EventMonitor:
     - Counter для подсчёта типов событий.
     """
 
-    def __init__(self, window_seconds: int = 5, threshold: int = 50) -> None:
+    def __init__(self, window_seconds: int = 5, threshold: int = 50, history_step: int = 10) -> None:
         """Создать объект EventMonitor.
 
         Args:
@@ -36,8 +37,12 @@ class EventMonitor:
         if threshold <= 0:
             raise ValueError("threshold должен быть положительным")
 
+        if history_step <= 0:
+            raise ValueError("history_step должен быть положительным")
+
         self.window_seconds = window_seconds
         self.threshold = threshold
+        self.history_step = history_step
         self.window = timedelta(seconds=window_seconds)
 
         self.ip_deques: dict[str, deque[datetime]] = defaultdict(deque)
@@ -147,6 +152,9 @@ class EventMonitor:
                 event_type=event["event_type"],
                 timestamp=event["timestamp"],
             )
+
+        if self.last_timestamp is not None:
+            self._save_counter_snapshot(self.last_timestamp, force=True)
 
     def process_file(self, path: str | Path) -> None:
         """Прочитать файл событий генератором и обработать его.
@@ -258,7 +266,15 @@ class EventMonitor:
                 ),
             },
             "task_1_alerts": self.alerts,
-            "task_2_event_counter_history": self.counter_history,
+            "task_2_event_counter_history": {
+                "description": (
+                    "История event_counter хранится не полностью, а с шагом history_step. "
+                    "Подробная визуализация представлена на общем графике и отдельных "
+                    "графиках по типам событий."
+                ),
+                "history_step": self.history_step,
+                "stored_snapshots": len(self.counter_history),
+            },
             "task_3_average_frequency": self.average_frequency(),
             "task_5_event_type_distribution_by_ip": self.event_type_distribution_by_ip(),
             "task_7_quiet_and_noisy_ips": self.quiet_and_noisy_ips(),
@@ -339,8 +355,6 @@ class EventMonitor:
         if not self.counter_history:
             raise ValueError("Нет данных для построения графиков")
 
-        import matplotlib.pyplot as plt
-
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -399,8 +413,6 @@ class EventMonitor:
         if not self.total_by_ip:
             raise ValueError("Нет данных для построения графика по IP")
 
-        import matplotlib.pyplot as plt
-
         stats = self.quiet_and_noisy_ips(top_n=top_n)
         rows = stats["quiet_ips"] + stats["noisy_ips"]
 
@@ -431,6 +443,7 @@ class EventMonitor:
         return {
             "window_seconds": self.window_seconds,
             "threshold": self.threshold,
+            "history_step": self.history_step,
             "ip_deques": {
                 ip: [
                     timestamp.isoformat(timespec="milliseconds")
@@ -439,6 +452,13 @@ class EventMonitor:
                 for ip, queue in self.ip_deques.items()
             },
             "event_counter": dict(self.event_counter),
+            "global_events": [
+                {
+                    "timestamp": timestamp.isoformat(timespec="milliseconds"),
+                    "event_type": event_type,
+                }
+                for timestamp, event_type in self.global_events
+            ],
             "total_by_ip": dict(self.total_by_ip),
             "event_types_by_ip": {
                 ip: dict(counter)
@@ -466,6 +486,7 @@ class EventMonitor:
         monitor = cls(
             window_seconds=data["window_seconds"],
             threshold=data["threshold"],
+            history_step=data.get("history_step", 10),
         )
 
         monitor.ip_deques = defaultdict(
@@ -480,6 +501,13 @@ class EventMonitor:
         )
 
         monitor.event_counter = Counter(data.get("event_counter", {}))
+        monitor.global_events = deque(
+            (
+                monitor._parse_timestamp(item["timestamp"]),
+                item["event_type"],
+            )
+            for item in data.get("global_events", [])
+        )
         monitor.total_by_ip = Counter(data.get("total_by_ip", {}))
 
         monitor.event_types_by_ip = defaultdict(
@@ -546,14 +574,21 @@ class EventMonitor:
         while queue and current_time - queue[0] > self.window:
             queue.popleft()
 
-    def _save_counter_snapshot(self, current_time: datetime) -> None:
-        """Сохранить снимок event_counter для будущего графика."""
-        self.counter_history.append(
-            {
-                "timestamp": current_time.isoformat(timespec="milliseconds"),
-                "counts": dict(self.event_counter),
-            }
-        )
+    def _save_counter_snapshot(self, current_time: datetime, force: bool = False) -> None:
+        """Сохранить снимок event_counter для будущего графика.
+
+        Снимок сохраняется не после каждого события, а с шагом history_step.
+        Это уменьшает расход памяти и размер JSON-файлов.
+        """
+        if not force and self.processed_count % self.history_step != 0:
+            return
+
+        snapshot = {
+            "timestamp": current_time.isoformat(timespec="milliseconds"),
+            "counts": dict(self.event_counter),
+        }
+
+        self.counter_history.append(snapshot)
 
     @staticmethod
     def _parse_timestamp(timestamp: str | datetime) -> datetime:
